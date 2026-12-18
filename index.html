@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Bones X Blood — VR</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0d1017;
+      overflow: hidden;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    }
+    #ui-bar {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 14px;
+      z-index: 20;
+      background: rgba(12, 13, 18, 0.78);
+      padding: 12px 18px;
+      border-radius: 16px;
+      border: 1px solid rgba(230, 46, 46, 0.45);
+      backdrop-filter: blur(8px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.65);
+    }
+    .btn {
+      padding: 14px 26px;
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: 0.8px;
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: transform 0.12s, opacity 0.15s;
+      white-space: nowrap;
+    }
+    .btn:active { transform: scale(0.96); }
+    #vr-btn {
+      background: linear-gradient(135deg, #d62222, #7a0c0c);
+      box-shadow: 0 4px 18px rgba(214, 34, 34, 0.45);
+    }
+    #fs-btn {
+      background: #232733;
+      border: 1px solid #3f4659;
+    }
+    #title-badge {
+      position: fixed;
+      top: 18px;
+      left: 20px;
+      z-index: 15;
+      pointer-events: none;
+    }
+    #title-badge h1 {
+      font-size: 1.5rem;
+      color: #e62e2e;
+      letter-spacing: 2px;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+    }
+    #title-badge span {
+      font-size: 0.85rem;
+      color: #b0b6c4;
+    }
+  </style>
+</head>
+<body>
+  <div id="title-badge">
+    <h1>BONES X BLOOD</h1>
+    <span>Отталкивайся руками • Коснись терминала для смены цвета</span>
+  </div>
+
+  <div id="ui-bar">
+    <button id="vr-btn" class="btn">ВОЙТИ В VR</button>
+    <button id="fs-btn" class="btn">ПОЛНЫЙ ЭКРАН</button>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // --- РЕНДЕРЕР (МАКСИМАЛЬНЫЙ FPS ДЛЯ QUEST 2) ---
+    const renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      powerPreference: 'high-performance',
+      stencil: false
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.xr.enabled = true;
+    renderer.xr.setFoveation(1.0);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x131720);
+    scene.fog = new THREE.FogExp2(0x131720, 0.02);
+
+    const playerRig = new THREE.Group();
+    playerRig.position.set(0, 0, 4.5);
+    scene.add(playerRig);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 110);
+    camera.position.set(0, 1.6, 0);
+    playerRig.add(camera);
+
+    // --- ЛЕГКИЕ ПРОЦЕДУРНЫЕ ТЕКСТУРЫ ---
+    function createNoiseTexture(color1, color2, scale = 48) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = color1;
+      ctx.fillRect(0, 0, 128, 128);
+
+      for (let i = 0; i < 1400; i++) {
+        ctx.fillStyle = Math.random() > 0.5 ? color2 : 'rgba(0,0,0,0.2)';
+        const size = 1 + Math.random() * (128 / scale);
+        ctx.fillRect(Math.random() * 128, Math.random() * 128, size, size);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    const groundTex = createNoiseTexture('#253023', '#354532', 24);
+    groundTex.repeat.set(28, 28);
+
+    const rockTex = createNoiseTexture('#383c42', '#525761', 32);
+    rockTex.repeat.set(3, 3);
+
+    const barkTex = createNoiseTexture('#2b1d15', '#452f23', 36);
+    barkTex.repeat.set(2, 6);
+
+    const boneTex = createNoiseTexture('#dfd8cb', '#b8af9e', 48);
+
+    // --- ОСВЕЩЕНИЕ (БЕЗ ТЯЖЕЛЫХ КАРТ ТЕНЕЙ ДЛЯ 72+ FPS) ---
+    const hemiLight = new THREE.HemisphereLight(0x9bb5d6, 0x261f18, 1.05);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffe4cc, 1.55);
+    dirLight.position.set(20, 38, 18);
+    scene.add(dirLight);
+
+    const altarLight = new THREE.PointLight(0xff2626, 4.2, 18);
+    altarLight.position.set(0, 2.4, -7.5);
+    scene.add(altarLight);
+
+    // --- КОЛЛАЙДЕРЫ И АРЕНА ---
+    const colliders = [];
+
+    function addColliderBox(w, h, d, x, y, z, mat, rx = 0, ry = 0, rz = 0) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      mesh.position.set(x, y, z);
+      mesh.rotation.set(rx, ry, rz);
+      scene.add(mesh);
+      mesh.updateMatrixWorld();
+      colliders.push({ box: new THREE.Box3().setFromObject(mesh), mesh });
+      return mesh;
+    }
+
+    const groundMat = new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.9 });
+    const rockMat = new THREE.MeshStandardMaterial({ map: rockTex, roughness: 0.85, metalness: 0.08 });
+    const barkMat = new THREE.MeshStandardMaterial({ map: barkTex, roughness: 0.95 });
+    const boneMat = new THREE.MeshStandardMaterial({ map: boneTex, roughness: 0.4 });
+    const bloodMat = new THREE.MeshStandardMaterial({ color: 0x750909, roughness: 0.22, metalness: 0.25 });
+
+    // Земля и скалы по периметру
+    addColliderBox(80, 2, 80, 0, -1, 0, groundMat);
+    addColliderBox(80, 18, 4, 0, 8, -38, rockMat);
+    addColliderBox(80, 18, 4, 0, 8, 38, rockMat);
+    addColliderBox(4, 18, 80, -38, 8, 0, rockMat);
+    addColliderBox(4, 18, 80, 38, 8, 0, rockMat);
+
+    // Платформы для паркура
+    addColliderBox(5, 1.2, 5, -7, 1.5, -2, rockMat);
+    addColliderBox(4, 1.2, 4, -12, 3.2, -7, rockMat);
+    addColliderBox(6, 1.2, 4, -6, 4.8, -13, rockMat);
+    addColliderBox(5, 1.2, 5, 7, 2.0, -4, rockMat);
+    addColliderBox(4, 1.2, 4, 11, 4.0, -10, rockMat);
+
+    // Деревья
+    function createTree(x, z) {
+      addColliderBox(1.4, 14, 1.4, x, 7, z, barkMat);
+      addColliderBox(5, 0.7, 1.1, x + 2.2, 5.5, z, barkMat);
+      addColliderBox(1.1, 0.7, 5, x, 8.0, z + 2.2, barkMat);
+
+      const crown = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(4.4, 0),
+        new THREE.MeshStandardMaterial({ color: 0x1d331b, roughness: 0.9 })
+      );
+      crown.position.set(x, 14.5, z);
+      scene.add(crown);
+    }
+    createTree(-16, 6);
+    createTree(15, 4);
+    createTree(-18, -18);
+    createTree(17, -16);
+
+    // Алтарь Bones X Blood
+    addColliderBox(4.5, 1.0, 4.5, 0, 0.5, -7.5, rockMat);
+    addColliderBox(2.6, 0.4, 2.6, 0, 1.1, -7.5, bloodMat);
+
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.19, 2.7, 6), boneMat);
+      rib.position.set(Math.cos(angle) * 3.7, 1.2, -7.5 + Math.sin(angle) * 3.7);
+      rib.lookAt(0, 2.5, -7.5);
+      rib.rotateX(Math.PI / 3);
+      scene.add(rib);
+    }
+
+    // --- РУКИ ГОРИЛЛЫ ---
+    const furMaterial = new THREE.MeshStandardMaterial({ color: 0x222021, roughness: 0.85 });
+    const skinMaterial = new THREE.MeshStandardMaterial({ color: 0x181515, roughness: 0.6 });
+    const clawBoneMaterial = new THREE.MeshStandardMaterial({ color: 0xe3dccf, roughness: 0.3 });
+
+    function buildGorillaHand(isLeft) {
+      const hand = new THREE.Group();
+
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.085, 0.32, 8), furMaterial);
+      arm.rotation.x = Math.PI / 2;
+      arm.position.set(0, 0, 0.16);
+      hand.add(arm);
+
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.06, 0.13), skinMaterial);
+      palm.position.set(0, -0.01, -0.02);
+      hand.add(palm);
+
+      for (let i = -1; i <= 1; i++) {
+        const knuckle = new THREE.Mesh(new THREE.SphereGeometry(0.019, 6, 6), clawBoneMaterial);
+        knuckle.position.set(i * 0.032, 0.022, -0.065);
+        hand.add(knuckle);
+
+        const finger = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.026, 0.065), skinMaterial);
+        finger.position.set(i * 0.034, -0.025, -0.09);
+        finger.rotation.x = 0.45;
+        hand.add(finger);
+      }
+
+      const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.026, 0.055), skinMaterial);
+      thumb.position.set(isLeft ? 0.065 : -0.065, -0.02, -0.03);
+      thumb.rotation.y = isLeft ? -0.5 : 0.5;
+      hand.add(thumb);
+
+      return hand;
+    }
+
+    const controller0 = renderer.xr.getController(0);
+    const controller1 = renderer.xr.getController(1);
+    playerRig.add(controller0);
+    playerRig.add(controller1);
+
+    controller0.add(buildGorillaHand(true));
+    controller1.add(buildGorillaHand(false));
+
+    // --- ТЕРМИНАЛ ВЫБОРА ЦВЕТА ГОРИЛЛЫ ---
+    const terminalGroup = new THREE.Group();
+    terminalGroup.position.set(2.8, 0, 1.8);
+    terminalGroup.rotation.y = -0.55;
+    scene.add(terminalGroup);
+
+    const stand = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.8, 0.3), rockMat);
+    stand.position.y = 0.9;
+    terminalGroup.add(stand);
+
+    const screenCanvas = document.createElement('canvas');
+    screenCanvas.width = 512;
+    screenCanvas.height = 256;
+    const sCtx = screenCanvas.getContext('2d');
+    const screenTex = new THREE.CanvasTexture(screenCanvas);
+
+    function updateTerminalScreen(colorName) {
+      sCtx.fillStyle = '#0d0f14';
+      sCtx.fillRect(0, 0, 512, 256);
+      sCtx.strokeStyle = '#e62e2e';
+      sCtx.lineWidth = 8;
+      sCtx.strokeRect(8, 8, 496, 240);
+
+      sCtx.fillStyle = '#e62e2e';
+      sCtx.font = 'bold 34px sans-serif';
+      sCtx.textAlign = 'center';
+      sCtx.fillText('BONES X BLOOD', 256, 65);
+
+      sCtx.fillStyle = '#ffffff';
+      sCtx.font = '24px sans-serif';
+sCtx.fillText('ЦВЕТ ГОРИЛЛЫ:', 256, 122);
+sCtx.fillStyle = '#' + furMaterial.color.getHexString();
+sCtx.font = 'bold 32px sans-serif';
+sCtx.fillText(colorName, 256, 172);
+sCtx.fillStyle = '#888888';
+sCtx.font = '20px sans-serif';
+sCtx.fillText('КОСНИСЬ КНОПКИ РУКОЙ', 256, 222);
+screenTex.needsUpdate = true;
+}
+const screenMesh = new THREE.Mesh(
+new THREE.PlaneGeometry(1.9, 0.95),
+new THREE.MeshBasicMaterial({ map: screenTex })
+);
+screenMesh.position.set(0, 1.32, 0.16);
+terminalGroup.add(screenMesh);
+const gorillaColors = [
+{ name: 'УГОЛЬНЫЙ', hex: 0x222021 },
+{ name: 'КРОВАВЫЙ', hex: 0x9e1919 },
+{ name: 'КОСТЯНОЙ', hex: 0xd9d2c5 },
+{ name: 'ЛЕСНОЙ', hex: 0x264d28 },
+{ name: 'ЛЕДЯНОЙ', hex: 0x2a6f97 },
+{ name: 'ЗОЛОТОЙ', hex: 0xc99318 },
+{ name: 'ТОКСИЧНЫЙ', hex: 0x62b81d },
+{ name: 'ТЕНЕВОЙ ФИОЛЕТ', hex: 0x5c247a }
+];
+updateTerminalScreen(gorillaColors[0].name);
+const colorButtons = [];
+const btnWorldPos = new THREE.Vector3();
+gorillaColors.forEach((c, idx) => {
+const col = idx % 4;
+const row = Math.floor(idx / 4);
+const btn = new THREE.Mesh(
+new THREE.BoxGeometry(0.36, 0.22, 0.12),
+new THREE.MeshStandardMaterial({ color: c.hex, roughness: 0.4 })
+);
+btn.position.set(-0.66 + col * 0.44, 0.62 - row * 0.30, 0.18);
+terminalGroup.add(btn);
+colorButtons.push({ mesh: btn, colorData: c });
+});
+// --- ФИЗИКА ПЕРЕДВИЖЕНИЯ РУКАМИ ---
+const playerVelocity = new THREE.Vector3();
+const GRAVITY = -16.0;
+const HAND_RADIUS = 0.09;
+const BODY_RADIUS = 0.35;
+const handStates = [
+{ prevWorldPos: new THREE.Vector3(), initialized: false },
+{ prevWorldPos: new THREE.Vector3(), initialized: false }
+];
+const tempHandPos = new THREE.Vector3();
+const closestPoint = new THREE.Vector3();
+const pushNormal = new THREE.Vector3();
+const headWorldPos = new THREE.Vector3();
+function checkHandButtons(handPos) {
+for (let i = 0; i < colorButtons.length; i++) {
+const item = colorButtons[i];
+item.mesh.getWorldPosition(btnWorldPos);
+if (handPos.distanceTo(btnWorldPos) < 0.22) {
+furMaterial.color.setHex(item.colorData.hex);
+updateTerminalScreen(item.colorData.name);
+}
+}
+}
+function updateGorillaPhysics(dt) {
+let anyHandTouching = false;
+const controllers = [controller0, controller1];
+for (let idx = 0; idx < 2; idx++) {
+const ctrl = controllers[idx];
+ctrl.getWorldPosition(tempHandPos);
+const state = handStates[idx];
+if (!state.initialized) {
+state.prevWorldPos.copy(tempHandPos);
+state.initialized = true;
+continue;
+}
+checkHandButtons(tempHandPos);
+for (let i = 0; i < colliders.length; i++) {
+const box = colliders[i].box;
+box.clampPoint(tempHandPos, closestPoint);
+const dist = tempHandPos.distanceTo(closestPoint);
+if (dist < HAND_RADIUS) {
+anyHandTouching = true;
+if (dist > 0.0001) {
+pushNormal.subVectors(tempHandPos, closestPoint).normalize();
+} else {
+pushNormal.set(0, 1, 0);
+}
+playerRig.position.addScaledVector(pushNormal, HAND_RADIUS - dist);
+const handDelta = new THREE.Vector3().subVectors(tempHandPos, state.prevWorldPos);
+const pushVel = handDelta.divideScalar(Math.max(dt, 0.008)).multiplyScalar(-1.15);
+pushVel.clampLength(0, 11.5);
+playerVelocity.lerp(pushVel, 0.65);
+}
+}
+ctrl.getWorldPosition(state.prevWorldPos);
+}
+if (!anyHandTouching) {
+playerVelocity.y += GRAVITY * dt;
+} else {
+playerVelocity.multiplyScalar(0.92);
+}
+playerRig.position.addScaledVector(playerVelocity, dt);
+camera.getWorldPosition(headWorldPos);
+for (let i = 0; i < colliders.length; i++) {
+const box = colliders[i].box;
+box.clampPoint(headWorldPos, closestPoint);
+const dist = headWorldPos.distanceTo(closestPoint);
+if (dist < BODY_RADIUS) {
+if (dist > 0.0001) {
+pushNormal.subVectors(headWorldPos, closestPoint).normalize();
+} else {
+pushNormal.set(0, 1, 0);
+}
+playerRig.position.addScaledVector(pushNormal, BODY_RADIUS - dist);
+if (pushNormal.y > 0.5 && playerVelocity.y < 0) {
+playerVelocity.y = 0;
+playerVelocity.x *= 0.85;
+playerVelocity.z *= 0.85;
+}
+}
+}
+if (playerRig.position.y < -5) {
+playerRig.position.set(0, 2, 4.5);
+playerVelocity.set(0, 0, 0);
+}
+}
+// --- КНОПКИ VR И ПОЛНОГО ЭКРАНА ---
+const vrBtn = document.getElementById('vr-btn');
+const fsBtn = document.getElementById('fs-btn');
+const uiBar = document.getElementById('ui-bar');
+const titleBadge = document.getElementById('title-badge');
+vrBtn.addEventListener('click', async () => {
+if (!navigator.xr) {
+alert('Открой эту ссылку в браузере Meta Quest');
+return;
+}
+try {
+const session = await navigator.xr.requestSession('immersive-vr', {
+optionalFeatures: ['local-floor', 'bounded-floor']
+});
+renderer.xr.setSession(session);
+uiBar.style.display = 'none';
+titleBadge.style.display = 'none';
+session.addEventListener('end', () => {
+uiBar.style.display = 'flex';
+titleBadge.style.display = 'block';
+});
+} catch (err) {
+alert('Ошибка VR: ' + err.message);
+}
+});
+fsBtn.addEventListener('click', () => {
+if (!document.fullscreenElement) {
+document.documentElement.requestFullscreen().catch(() => {});
+fsBtn.textContent = 'ВЫЙТИ ИЗ ПОЛНОГО ЭКРАНА';
+} else {
+document.exitFullscreen().catch(() => {});
+fsBtn.textContent = 'ПОЛНЫЙ ЭКРАН';
+}
+});
+document.addEventListener('fullscreenchange', () => {
+fsBtn.textContent = document.fullscreenElement ? 'ВЫЙТИ ИЗ ПОЛНОГО ЭКРАНА' : 'ПОЛНЫЙ ЭКРАН';
+});
+// --- ПРЕДПРОСМОТР И УПРАВЛЕНИЕ НА ПК ---
+const keys = {};
+window.addEventListener('keydown', (e) => {
+keys[e.code] = true;
+if (e.code.startsWith('Digit')) {
+const idx = parseInt(e.code.replace('Digit', ''), 10) - 1;
+if (gorillaColors[idx]) {
+furMaterial.color.setHex(gorillaColors[idx].hex);
+updateTerminalScreen(gorillaColors[idx].name);
+}
+}
+});
+window.addEventListener('keyup', (e) => (keys[e.code] = false));
+function updateDesktopPreview(dt) {
+if (renderer.xr.isPresenting) return;
+const speed = 6 * dt;
+if (keys['KeyW']) playerRig.position.z -= speed;
+if (keys['KeyS']) playerRig.position.z += speed;
+if (keys['KeyA']) playerRig.position.x -= speed;
+if (keys['KeyD']) playerRig.position.x += speed;
+if (keys['KeyQ'] || keys['ArrowLeft']) playerRig.rotation.y += 1.6 * dt;
+if (keys['KeyE'] || keys['ArrowRight']) playerRig.rotation.y -= 1.6 * dt;
+}
+window.addEventListener('resize', () => {
+camera.aspect = window.innerWidth / window.innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(window.innerWidth, window.innerHeight);
+});
+// --- ГЛАВНЫЙ ЦИКЛ ---
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+const dt = Math.min(clock.getDelta(), 0.05);
+if (renderer.xr.isPresenting) {
+updateGorillaPhysics(dt);
+} else {
+updateDesktopPreview(dt);
+}
+altarLight.intensity = 3.6 + Math.sin(clock.elapsedTime * 5) * 0.6;
+renderer.render(scene, camera);
+});
+
